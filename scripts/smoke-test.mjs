@@ -23,6 +23,12 @@ assert(co.status === 201, `checkout created order (mock=${co.body.data?.mock})`)
 const oid = co.body.data.orderId, sid = co.body.data.sessionId;
 
 const v1 = await j("POST", "/orders/verify-payment", { orderId: oid, sessionId: sid }, bt);
+if (!co.body.data?.mock) {
+  // Real Stripe mode: an unpaid hosted-checkout session must stay unpaid.
+  assert(v1.body.data?.unpaid === true && v1.body.data?.order?.paymentStatus === "unpaid", "real Stripe: unpaid session stays unpaid (complete payment in browser to go further; see stripe-test.mjs)");
+  console.log("SKIP ship/deliver/review chain (requires a paid Stripe session)");
+  process.exit(process.exitCode || 0);
+}
 assert(v1.body.data?.order?.paymentStatus === "paid" && v1.body.data?.order?.status === "confirmed", "verify marks paid+confirmed");
 const v2 = await j("POST", "/orders/verify-payment", { orderId: oid, sessionId: sid }, bt);
 assert(v2.body.data?.alreadyPaid === true, "verify idempotent (no duplicate processing)");

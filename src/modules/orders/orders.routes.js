@@ -53,6 +53,7 @@ r.post("/checkout", requireAuth, asyncHandler(async (req, res) => {
   }
   const session = await stripe.checkout.sessions.create({
     mode: "payment",
+    integration_identifier: "ph0011",
     customer_email: req.user.email,
     client_reference_id: String(order._id),
     metadata: { orderId: String(order._id), listingId, buyerId: String(req.user._id), sellerId: listing.sellerId, buyerEmail: req.user.email, productTitle: listing.title.slice(0, 80), amount: String(order.amount), currency: currency() },
@@ -78,16 +79,23 @@ async function verifySession({ orderId, sessionId, user }) {
     await markPaid(order, sessionId, { mock: true });
     return { order: await orders().findOne({ _id: order._id }), alreadyPaid: false };
   }
-  const session = await stripe.checkout.sessions.retrieve(sessionId);
+  let session;
+  try { session = await stripe.checkout.sessions.retrieve(sessionId); }
+  catch { throw new ApiError(400, "Invalid or expired Stripe session"); }
   if (!session || session.metadata?.orderId !== String(order._id) || session.client_reference_id !== String(order._id))
     throw new ApiError(400, "Stripe session does not match this order");
   if (session.metadata?.buyerId && session.metadata.buyerId !== order.buyerId) throw new ApiError(403, "Stripe session buyer mismatch");
-  if (session.payment_status !== "paid") return { order, unpaid: true, paymentStatus: session.payment_status, sessionStatus: session.status };
+  // Payment info straight from Stripe (shown on the success page; never trusted from the browser).
+  const stripeInfo = {
+    status: session.status, customer_email: session.customer_email || session.metadata?.buyerEmail || null,
+    metadata: session.metadata, payment_intent: session.payment_intent, payment_status: session.payment_status,
+  };
+  if (session.payment_status !== "paid") return { order, unpaid: true, paymentStatus: session.payment_status, sessionStatus: session.status, stripeInfo };
   const expected = Math.round(order.amount * 100);
   if (session.amount_total !== expected || String(session.currency).toLowerCase() !== currency())
     throw new ApiError(400, "Stripe amount/currency mismatch — payment not applied");
   await markPaid(order, session.id, { paymentIntent: session.payment_intent, amountTotal: session.amount_total });
-  return { order: await orders().findOne({ _id: order._id }), alreadyPaid: false };
+  return { order: await orders().findOne({ _id: order._id }), alreadyPaid: false, stripeInfo };
 }
 async function markPaid(order, sessionId, details) {
   // Conditional update: only unpaid→paid, so duplicate verification cannot double-process.
@@ -109,7 +117,7 @@ r.post("/verify-payment", requireAuth, asyncHandler(async (req, res) => {
   const { orderId, sessionId, session_id } = req.body || {};
   if (!orderId || !(sessionId || session_id)) throw new ApiError(400, "orderId and sessionId are required");
   const result = await verifySession({ orderId, sessionId: sessionId || session_id, user: req.user });
-  ok(res, { order: (await enrichOrders([result.order]))[0], alreadyPaid: !!result.alreadyPaid, unpaid: !!result.unpaid });
+  ok(res, { order: (await enrichOrders([result.order]))[0], alreadyPaid: !!result.alreadyPaid, unpaid: !!result.unpaid, stripeInfo: result.stripeInfo || null });
 }));
 r.get("/:id/payment-status", requireAuth, asyncHandler(async (req, res) => {
   if (!ObjectId.isValid(req.params.id)) throw new ApiError(400, "Invalid order id");

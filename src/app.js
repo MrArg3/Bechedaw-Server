@@ -1,7 +1,7 @@
 import express from "express";
 import cors from "cors";
 import { errorHandler, asyncHandler, ok } from "./utils/http.js";
-import { getDB } from "./config/db.js";
+import { getDB, connectDB } from "./config/db.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import usersRoutes from "./modules/users/users.routes.js";
 import categoriesRoutes from "./modules/categories/categories.routes.js";
@@ -59,4 +59,23 @@ export async function createApp() {
   app.use((req, res) => res.status(404).json({ success: false, message: "API route not found" }));
   app.use(errorHandler);
   return app;
+}
+
+// Serverless (Vercel) entry point: Vercel loads this module directly and
+// requires the *default* export to be a function or server. `createApp` is
+// async and routes expect a live DB (getDB()), so lazily connect + build the
+// Express app once per cold start, then delegate each request to it.
+// Local/traditional hosting still uses src/server.js (+ named createApp).
+let cachedAppPromise;
+export default async function handler(req, res) {
+  if (!cachedAppPromise) {
+    cachedAppPromise = (async () => {
+      await connectDB();
+      return createApp();
+    })();
+    // Don't cache a rejected cold start — let the next request retry.
+    cachedAppPromise.catch(() => { cachedAppPromise = null; });
+  }
+  const app = await cachedAppPromise;
+  return app(req, res);
 }

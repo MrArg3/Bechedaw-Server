@@ -33,12 +33,22 @@ r.post("/chat", requireAuth, rateLimit(20, 60_000), asyncHandler(async (req, res
   if (key && !faq) {
     try {
       const prompt = `You are Bechedaw Assistant for a Bangladeshi buy/sell marketplace. Answer using ONLY the listings JSON below; never invent products or prices. If nothing matches, say so and suggest categories. Listings:\n${JSON.stringify(safe)}\nUser: ${message}\nReply concisely, recommending matches by title and price.`;
-      const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${process.env.GEMINI_MODEL || "gemini-2.0-flash"}:generateContent?key=${key}`, {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20_000);
+      let resp;
+      try {
+        resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${process.env.GEMINI_MODEL || "gemini-3.5-flash-lite"}:generateContent?key=${key}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }] }),
-      });
+        signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
       const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.error?.message || `Gemini request failed (${resp.status})`);
       reply = data?.candidates?.[0]?.content?.parts?.map(p => p.text).join("").trim();
+      if (!reply) throw new Error("Gemini returned no text");
     } catch (e) { console.warn("Gemini failed:", e.message); }
   }
   if (!reply) {
